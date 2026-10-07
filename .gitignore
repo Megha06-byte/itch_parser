@@ -1,0 +1,13 @@
+# simulation
+tb/sim_build_*/
+tb/results_*.xml
+tb/decisions_*.csv
+tb/latency.jsonl
+*.vcd
+*.fst
+# synthesis
+synth/out/
+*.log
+# python
+__pycache__/
+*.pyc
