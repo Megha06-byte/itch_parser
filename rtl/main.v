@@ -126,12 +126,19 @@ module main #(
     wire              arb_out_ready;
     wire [META_W-1:0] arb_out_data;
     wire              arb_out_from_b;
+    wire [63:0]       dedup_exp_seq;
+    wire              dedup_has_seq;
 
     ab_arbiter #(
-        .WIDTH (META_W)
+        .WIDTH         (META_W),
+        .SEQ_W         (64),
+        .SEQ_LSB       (24),
+        .PKT_START_BIT (88)
     ) u_ab_arb (
         .clk        (clk),
         .rst_n      (rst_n),
+        .has_seq    (dedup_has_seq),
+        .exp_seq    (dedup_exp_seq),
         .a_valid    (a_fifo_dout_valid),
         .a_ready    (a_fifo_rd_en),
         .a_data     (a_fifo_dout),
@@ -203,7 +210,9 @@ module main #(
         .out_seq      (dedup_out_seq),
         .out_gap      (dedup_out_gap),
         .dup_drop_cnt (),
-        .gap_err_cnt  ()
+        .gap_err_cnt  (),
+        .exp_seq      (dedup_exp_seq),
+        .has_seq      (dedup_has_seq)
     );
 
     assign seq_gap_out = unw_seq_gap | dedup_out_gap;

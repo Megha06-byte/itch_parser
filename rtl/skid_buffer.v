@@ -17,24 +17,25 @@ module skid_buffer #(
 
     reg [WIDTH-1:0] skid_data;
     reg             skid_valid;
+    reg             in_ready_comb;
 
     wire            fire_in;
     wire            fire_out;
-    reg             next_skid_valid;
 
     assign fire_in  = in_valid && in_ready;
     assign fire_out = out_valid && out_ready;
 
+    // Combinational next-cycle ready lookahead
     always @(*) begin
-        next_skid_valid = skid_valid;
+        in_ready_comb = ~skid_valid;
         if (fire_in) begin
             if (!out_valid || fire_out) begin
-                next_skid_valid = 1'b0;
+                in_ready_comb = 1'b1;
             end else begin
-                next_skid_valid = 1'b1;
+                in_ready_comb = 1'b0;
             end
         end else if (fire_out) begin
-            next_skid_valid = 1'b0;
+            in_ready_comb = 1'b1;
         end
     end
 
@@ -46,8 +47,8 @@ module skid_buffer #(
             skid_valid <= 1'b0;
             skid_data  <= {WIDTH{1'b0}};
         end else begin
-            in_ready   <= ~next_skid_valid;
-            skid_valid <= next_skid_valid;
+            in_ready   <= in_ready_comb;
+            skid_valid <= ~in_ready_comb;
 
             if (fire_in) begin
                 if (!out_valid || fire_out) begin

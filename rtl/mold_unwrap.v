@@ -1,3 +1,7 @@
+//mold_unwrap does not buffer the whole message and dump it out at the end. 
+//It streams each payload byte out one cycle at a time as it arrives in ST_PAYLOAD, 
+//using msg_first and msg_last to mark the boundaries
+
 module mold_unwrap #(
     parameter SEQ_W = 64
 ) (

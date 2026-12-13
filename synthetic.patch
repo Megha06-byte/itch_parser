@@ -1,0 +1,896 @@
+--- /dev/null
++++ b/tb/synthetic_itch.h
+@@ -0,0 +1,164 @@
++#pragma once
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <vector>
++
++struct MoldPacket {
++    uint64_t seq;
++    uint16_t msg_count;
++    std::vector<uint8_t> wire_bytes;
++};
++
++inline void push_be16(std::vector<uint8_t>& buf, uint16_t v) {
++    buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
++    buf.push_back(static_cast<uint8_t>(v & 0xFF));
++}
++
++inline void push_be32(std::vector<uint8_t>& buf, uint32_t v) {
++    for (int i = 3; i >= 0; --i) {
++        buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
++    }
++}
++
++inline void push_be48(std::vector<uint8_t>& buf, uint64_t v) {
++    for (int i = 5; i >= 0; --i) {
++        buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
++    }
++}
++
++inline void push_be64(std::vector<uint8_t>& buf, uint64_t v) {
++    for (int i = 7; i >= 0; --i) {
++        buf.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
++    }
++}
++
++inline void push_stock8(std::vector<uint8_t>& buf, const char* sym) {
++    for (int i = 0; i < 8; ++i) {
++        char c = (sym && sym[i]) ? sym[i] : ' ';
++        buf.push_back(static_cast<uint8_t>(c));
++    }
++}
++
++// 1. Add Order No MPID ('A', 36 bytes)
++inline std::vector<uint8_t> make_itch_add(
++    uint16_t locate, uint16_t tracking, uint64_t ts,
++    uint64_t order_ref, char side, uint32_t shares,
++    const char* stock, uint32_t price) {
++    std::vector<uint8_t> m;
++    m.reserve(36);
++    m.push_back('A');
++    push_be16(m, locate);
++    push_be16(m, tracking);
++    push_be48(m, ts);
++    push_be64(m, order_ref);
++    m.push_back(static_cast<uint8_t>(side));
++    push_be32(m, shares);
++    push_stock8(m, stock);
++    push_be32(m, price);
++    return m;
++}
++
++// 2. Order Executed ('E', 31 bytes)
++inline std::vector<uint8_t> make_itch_exec(
++    uint16_t locate, uint16_t tracking, uint64_t ts,
++    uint64_t order_ref, uint32_t exec_shares, uint64_t match_num) {
++    std::vector<uint8_t> m;
++    m.reserve(31);
++    m.push_back('E');
++    push_be16(m, locate);
++    push_be16(m, tracking);
++    push_be48(m, ts);
++    push_be64(m, order_ref);
++    push_be32(m, exec_shares);
++    push_be64(m, match_num);
++    return m;
++}
++
++// 3. Order Cancel ('X', 23 bytes)
++inline std::vector<uint8_t> make_itch_cancel(
++    uint16_t locate, uint16_t tracking, uint64_t ts,
++    uint64_t order_ref, uint32_t cxl_shares) {
++    std::vector<uint8_t> m;
++    m.reserve(23);
++    m.push_back('X');
++    push_be16(m, locate);
++    push_be16(m, tracking);
++    push_be48(m, ts);
++    push_be64(m, order_ref);
++    push_be32(m, cxl_shares);
++    return m;
++}
++
++// 4. Order Delete ('D', 19 bytes)
++inline std::vector<uint8_t> make_itch_delete(
++    uint16_t locate, uint16_t tracking, uint64_t ts, uint64_t order_ref) {
++    std::vector<uint8_t> m;
++    m.reserve(19);
++    m.push_back('D');
++    push_be16(m, locate);
++    push_be16(m, tracking);
++    push_be48(m, ts);
++    push_be64(m, order_ref);
++    return m;
++}
++
++// 5. Order Replace ('U', 35 bytes)
++inline std::vector<uint8_t> make_itch_replace(
++    uint16_t locate, uint16_t tracking, uint64_t ts,
++    uint64_t orig_ref, uint64_t new_ref, uint32_t shares, uint32_t price) {
++    std::vector<uint8_t> m;
++    m.reserve(35);
++    m.push_back('U');
++    push_be16(m, locate);
++    push_be16(m, tracking);
++    push_be48(m, ts);
++    push_be64(m, orig_ref);
++    push_be64(m, new_ref);
++    push_be32(m, shares);
++    push_be32(m, price);
++    return m;
++}
++
++// 6. Trade Non-Cross ('P', 44 bytes)
++inline std::vector<uint8_t> make_itch_trade(
++    uint16_t locate, uint16_t tracking, uint64_t ts,
++    uint64_t order_ref, char side, uint32_t shares,
++    const char* stock, uint32_t price, uint64_t match_num) {
++    std::vector<uint8_t> m;
++    m.reserve(44);
++    m.push_back('P');
++    push_be16(m, locate);
++    push_be16(m, tracking);
++    push_be48(m, ts);
++    push_be64(m, order_ref);
++    m.push_back(static_cast<uint8_t>(side));
++    push_be32(m, shares);
++    push_stock8(m, stock);
++    push_be32(m, price);
++    push_be64(m, match_num);
++    return m;
++}
++
++// 7. Synthetic malformed message (unknown type or wrong byte count)
++inline std::vector<uint8_t> make_itch_malformed(uint8_t bad_type, size_t total_len) {
++    std::vector<uint8_t> m(total_len, 0x11);
++    if (!m.empty()) m[0] = bad_type;
++    return m;
++}
++
++// Wrap 0..N ITCH messages into a MoldUDP64 packet (0 messages = heartbeat)
++inline MoldPacket build_mold_packet(
++    uint64_t seq,
++    const std::vector<std::vector<uint8_t>>& msgs,
++    const char* session = "SYNTHSESS1") {
++    MoldPacket pkt;
++    pkt.seq = seq;
++    pkt.msg_count = static_cast<uint16_t>(msgs.size());
++
++    for (int i = 0; i < 10; ++i) {
++        char c = (session && session[i]) ? session[i] : ' ';
++        pkt.wire_bytes.push_back(static_cast<uint8_t>(c));
++    }
++    push_be64(pkt.wire_bytes, pkt.seq);
++    push_be16(pkt.wire_bytes, pkt.msg_count);
++
++    for (const auto& m : msgs) {
++        push_be16(pkt.wire_bytes, static_cast<uint16_t>(m.size()));
++        pkt.wire_bytes.insert(pkt.wire_bytes.end(), m.begin(), m.end());
++    }
++    return pkt;
++}
+--- a/tb/tb_1_backpressure.cpp
++++ b/tb/tb_1_backpressure.cpp
+@@ -1,123 +1,132 @@
+ #include "Vmain.h"
+ #include "verilated.h"
+-#include "mold_packet_builder.h"
++#include "synthetic_itch.h"
+ #include <cassert>
+ #include <iostream>
++#include <vector>
+ 
+-struct SimCtx {
+-    Vmain* top;
+-    uint64_t tick = 0;
+-
+-    explicit SimCtx(Vmain* t) : top(t) {}
+-
+-    void step_cycle() {
+-        top->clk = 0;
+-        top->eval();
+-        ++tick;
+-
+-        top->clk = 1;
+-        top->eval();
+-        ++tick;
+-    }
+-
+-    void reset() {
+-        top->rst_n = 0;
+-        top->a_in_valid = 0; top->a_in_byte = 0; top->a_in_pkt_start = 0; top->a_in_seq = 0; top->a_in_msg_cnt = 0;
+-        top->b_in_valid = 0; top->b_in_byte = 0; top->b_in_pkt_start = 0; top->b_in_seq = 0; top->b_in_msg_cnt = 0;
+-        top->frame_out_ready = 1;
+-        top->dec_out_ready = 1;
+-        for (int i = 0; i < 4; ++i) step_cycle();
+-        top->rst_n = 1;
+-        step_cycle();
+-    }
++struct ExpectedMsg {
++    uint8_t  type;
++    uint16_t locate;
++    uint64_t order_ref;
++    uint32_t shares;
++    uint32_t price;
++    uint16_t len;
+ };
+ 
+ int main(int argc, char** argv) {
+     Verilated::commandArgs(argc, argv);
+-    std::string hex_file = (argc > 1) ? argv[1] : "itch_sample.hex";
+-    auto itch_msgs = load_itch_hex_lines(hex_file);
+-    assert(!itch_msgs.empty());
+ 
+-    auto* top = new Vmain;
+-    SimCtx sim(top);
+-    sim.reset();
++    std::vector<MoldPacket> pkts;
++    std::vector<ExpectedMsg> expected;
++    uint64_t seq = 1;
++
++    for (int p = 0; p < 16; ++p) {
++        uint64_t ref1 = 10000ULL + p * 2;
++        uint64_t ref2 = 10001ULL + p * 2;
++        uint32_t sh1  = 100 + p * 10;
++        uint32_t pr1  = 1500000 + p * 500;
++        uint32_t sh2  = 50 + p * 5;
+ 
+-    // Build packets of 2 ITCH messages each (each message advances sequence by 1)
+-    std::vector<MoldPacket> pkts;
+-    uint64_t next_seq = 1;
+-    for (size_t i = 0; i + 1 < itch_msgs.size() && pkts.size() < 12; i += 2) {
+-        pkts.push_back(build_mold_packet(next_seq, {itch_msgs[i], itch_msgs[i + 1]}));
+-        next_seq += 2;
++        auto m1 = make_itch_add(14, p, 34200000000000ULL + p, ref1, 'B', sh1, "AAPL    ", pr1);
++        auto m2 = make_itch_exec(14, p, 34200000000500ULL + p, ref2, sh2, 9000ULL + p);
++
++        expected.push_back({'A', 14, ref1, sh1, pr1, 36});
++        expected.push_back({'E', 14, ref2, sh2, 0,   31});
++
++        pkts.push_back(build_mold_packet(seq, {m1, m2}));
++        seq += 2;
+     }
+ 
++    auto* top = new Vmain;
++    top->rst_n = 0;
++    top->clk = 0;
++    top->a_in_valid = 0; top->b_in_valid = 0;
++    top->a_in_pkt_start = 0; top->b_in_pkt_start = 0;
++    top->dec_out_ready = 1; top->frame_out_ready = 1;
++    for (int i = 0; i < 6; ++i) {
++        top->clk = !top->clk;
++        top->eval();
++    }
++    top->rst_n = 1;
++
+     size_t pkt_idx = 0;
+     size_t byte_idx = 0;
+-    uint64_t accepted_bytes_a = 0;
+-    uint64_t decoded_msgs = 0;
+-    int cycle = 0;
++    size_t rx_idx = 0;
++    uint64_t in_ready_low_cycles = 0;
+ 
+-    while (pkt_idx < pkts.size() || cycle < 400) {
+-        // Apply backpressure on downstream decoder & framer during middle window
+-        bool stall_window = (cycle >= 40 && cycle <= 140);
+-        top->dec_out_ready   = stall_window ? ((cycle % 5 == 0) ? 1 : 0) : 1;
+-        top->frame_out_ready = stall_window ? ((cycle % 7 == 0) ? 1 : 0) : 1;
++    for (int cyc = 0; cyc < 5000; ++cyc) {
++        bool heavy_stall = (cyc >= 60 && cyc <= 420);
++        top->dec_out_ready   = heavy_stall ? ((cyc % 9 == 0) ? 1 : 0) : 1;
++        top->frame_out_ready = heavy_stall ? ((cyc % 6 == 0) ? 1 : 0) : 1;
+ 
+         if (pkt_idx < pkts.size()) {
+-            const auto& p = pkts[pkt_idx];
+             top->a_in_valid     = 1;
+-            top->a_in_byte      = p.wire_bytes[byte_idx];
++            top->a_in_byte      = pkts[pkt_idx].wire_bytes[byte_idx];
+             top->a_in_pkt_start = (byte_idx == 0) ? 1 : 0;
+-            top->a_in_seq       = p.seq;
+-            top->a_in_msg_cnt   = p.msg_count;
++            top->a_in_seq       = pkts[pkt_idx].seq;
++            top->a_in_msg_cnt   = pkts[pkt_idx].msg_count;
+         } else {
+-            top->a_in_valid = 0;
++            top->a_in_valid     = 0;
+             top->a_in_pkt_start = 0;
+         }
+-
+-        top->b_in_valid = 0;
++        top->b_in_valid     = 0;
+         top->b_in_pkt_start = 0;
+ 
+-        // Evaluate combinational readies before clock edge
+         top->clk = 0;
+         top->eval();
+ 
+-        bool a_fire = (top->a_in_valid && top->a_in_ready);
+-        bool dec_fire = (top->dec_out_valid && top->dec_out_ready);
++        if (top->a_in_valid && !top->a_in_ready) {
++            ++in_ready_low_cycles;
++        }
++        bool a_fire   = top->a_in_valid && top->a_in_ready;
++        bool dec_fire = top->dec_out_valid && top->dec_out_ready;
+ 
+-        sim.step_cycle();
+-        ++cycle;
++        if (dec_fire) {
++            assert(rx_idx < expected.size());
++            const auto& exp = expected[rx_idx];
++            assert(top->msg_type     == exp.type);
++            assert(top->stock_locate == exp.locate);
++            assert(top->order_ref    == exp.order_ref);
++            assert(top->shares       == exp.shares);
++            assert(top->price        == exp.price);
++            assert(top->msg_len_out  == exp.len);
++            assert(top->len_err      == 0);
++            assert(top->unk_type_err == 0);
++            ++rx_idx;
++        }
++
++        top->clk = 1;
++        top->eval();
+ 
+         if (a_fire) {
+-            ++accepted_bytes_a;
+             ++byte_idx;
+             if (byte_idx >= pkts[pkt_idx].wire_bytes.size()) {
+                 byte_idx = 0;
+                 ++pkt_idx;
+             }
+         }
+-        if (dec_fire) {
+-            ++decoded_msgs;
+-        }
+-        if (pkt_idx == pkts.size() && decoded_msgs >= pkts.size() * 2 && !top->dec_out_valid) {
++
++        if (pkt_idx == pkts.size() && rx_idx == expected.size() && !top->dec_out_valid) {
+             break;
+         }
+     }
+ 
+-    std::cout << "[TB1 Backpressure] A_bytes_accepted=" << accepted_bytes_a
+-              << " decoded_msgs=" << decoded_msgs
+-              << " mon_msg_cnt=" << top->mon_msg_cnt
++    std::cout << "[TB1 Backpressure PASS] msgs=" << rx_idx
++              << " a_in_ready_low_cycles=" << in_ready_low_cycles
+               << " mon_stall_cnt=" << top->mon_stall_cnt
+               << " mon_err_cnt=" << top->mon_err_cnt << "\n";
+ 
+-    assert(pkt_idx == pkts.size());
+-    assert(decoded_msgs == pkts.size() * 2);
+-    assert(top->mon_msg_cnt == decoded_msgs);
++    assert(rx_idx == expected.size());
++    assert(in_ready_low_cycles > 0);
+     assert(top->mon_stall_cnt > 0);
+     assert(top->mon_err_cnt == 0);
+ 
+--- a/tb/tb_2_duplicates.cpp
++++ b/tb/tb_2_duplicates.cpp
+@@ -1,31 +1,35 @@
+ #include "Vmain.h"
+ #include "verilated.h"
+-#include "mold_packet_builder.h"
++#include "synthetic_itch.h"
+ #include <cassert>
+ #include <iostream>
++#include <vector>
+ 
+-struct FeedStream {
+-    std::vector<uint8_t> bytes;
+-    uint64_t seq = 0;
+-    uint16_t msg_cnt = 0;
+-    size_t pos = 0;
+-    bool active() const { return pos < bytes.size(); }
++struct FeedQueue {
++    std::vector<MoldPacket> pkts;
++    size_t p_idx = 0;
++    size_t b_idx = 0;
++    bool active() const { return p_idx < pkts.size(); }
+ };
+ 
+ int main(int argc, char** argv) {
+     Verilated::commandArgs(argc, argv);
+-    std::string hex_file = (argc > 1) ? argv[1] : "itch_sample.hex";
+-    auto itch_msgs = load_itch_hex_lines(hex_file);
+-    assert(itch_msgs.size() >= 4);
+-
+-    // Packet 1: seq=10, 2 messages -> expected decoded msg_type = itch_msgs[0][0], itch_msgs[1][0]
+-    MoldPacket p1 = build_mold_packet(10, {itch_msgs[0], itch_msgs[1]});
+-    // Packet 2: seq=12, 2 messages -> expected decoded msg_type = itch_msgs[2][0], itch_msgs[3][0]
+-    MoldPacket p2 = build_mold_packet(12, {itch_msgs[2], itch_msgs[3]});
+-    // Duplicate of Packet 1 sent on Feed B (seq=10, overlaps [10..11] < exp_seq=14)
+-    MoldPacket p1_dup = build_mold_packet(10, {itch_msgs[0], itch_msgs[1]});
+-
+-    FeedStream feed_a{p1.wire_bytes, p1.seq, p1.msg_count, 0};
+-    FeedStream feed_b; // loaded after p1 & p2 are sent
++
++    auto m100 = make_itch_add(14, 1, 1000, 5001, 'B', 100, "AAPL    ", 1850000);
++    auto m101 = make_itch_cancel(14, 2, 1010, 5001, 40);
++    auto m102 = make_itch_replace(14, 3, 1020, 5001, 5002, 60, 1852500);
++    auto m103 = make_itch_delete(14, 4, 1030, 5002);
++    auto m104 = make_itch_trade(14, 5, 1040, 5003, 'S', 200, "AAPL    ", 1855000, 777);
++
++    MoldPacket pkt_a1 = build_mold_packet(100, {m100, m101});
++    MoldPacket pkt_a2 = build_mold_packet(102, {m102, m103});
++    MoldPacket pkt_hb = build_mold_packet(104, {});
++    MoldPacket pkt_a3 = build_mold_packet(104, {m104});
++
++    MoldPacket dup_b1 = build_mold_packet(100, {m100, m101});
++    MoldPacket dup_b2 = build_mold_packet(102, {m102, m103});
++
++    FeedQueue feed_a{{pkt_a1, pkt_a2, pkt_hb}, 0, 0};
++    FeedQueue feed_b;
++    bool phase2_injected = false;
+ 
+     auto* top = new Vmain;
+     top->rst_n = 0;
+@@ -39,55 +43,72 @@
+     }
+     top->rst_n = 1;
+ 
+-    uint64_t decoded_count = 0;
+-    bool dup_injected = false;
++    std::vector<uint8_t> rx_types;
++    std::vector<uint64_t> rx_refs;
+ 
+-    for (int cyc = 0; cyc < 1200; ++cyc) {
+-        if (!feed_a.active() && decoded_count == 2 && !dup_injected) {
+-            // Queue Packet 2 on A
+-            feed_a = FeedStream{p2.wire_bytes, p2.seq, p2.msg_count, 0};
+-        }
+-        if (decoded_count == 4 && !dup_injected) {
+-            // Inject duplicate Packet 1 on Feed B after seq has advanced to 14
+-            feed_b = FeedStream{p1_dup.wire_bytes, p1_dup.seq, p1_dup.msg_count, 0};
+-            dup_injected = true;
++    for (int cyc = 0; cyc < 3000; ++cyc) {
++        if (!feed_a.active() && rx_types.size() == 4 && !phase2_injected) {
++            feed_b.pkts.push_back(dup_b1);
++            feed_b.pkts.push_back(dup_b2);
++            feed_a.pkts.push_back(pkt_a3);
++            phase2_injected = true;
+         }
+ 
+         top->a_in_valid     = feed_a.active() ? 1 : 0;
+-        top->a_in_byte      = feed_a.active() ? feed_a.bytes[feed_a.pos] : 0;
+-        top->a_in_pkt_start = (feed_a.active() && feed_a.pos == 0) ? 1 : 0;
+-        top->a_in_seq       = feed_a.seq;
+-        top->a_in_msg_cnt   = feed_a.msg_cnt;
++        top->a_in_byte      = feed_a.active() ? feed_a.pkts[feed_a.p_idx].wire_bytes[feed_a.b_idx] : 0;
++        top->a_in_pkt_start = (feed_a.active() && feed_a.b_idx == 0) ? 1 : 0;
++        top->a_in_seq       = feed_a.active() ? feed_a.pkts[feed_a.p_idx].seq : 0;
++        top->a_in_msg_cnt   = feed_a.active() ? feed_a.pkts[feed_a.p_idx].msg_count : 0;
+ 
+         top->b_in_valid     = feed_b.active() ? 1 : 0;
+-        top->b_in_byte      = feed_b.active() ? feed_b.bytes[feed_b.pos] : 0;
+-        top->b_in_pkt_start = (feed_b.active() && feed_b.pos == 0) ? 1 : 0;
+-        top->b_in_seq       = feed_b.seq;
+-        top->b_in_msg_cnt   = feed_b.msg_cnt;
++        top->b_in_byte      = feed_b.active() ? feed_b.pkts[feed_b.p_idx].wire_bytes[feed_b.b_idx] : 0;
++        top->b_in_pkt_start = (feed_b.active() && feed_b.b_idx == 0) ? 1 : 0;
++        top->b_in_seq       = feed_b.active() ? feed_b.pkts[feed_b.p_idx].seq : 0;
++        top->b_in_msg_cnt   = feed_b.active() ? feed_b.pkts[feed_b.p_idx].msg_count : 0;
+ 
+         top->clk = 0;
+         top->eval();
++
+         bool a_fire   = top->a_in_valid && top->a_in_ready;
+         bool b_fire   = top->b_in_valid && top->b_in_ready;
+         bool dec_fire = top->dec_out_valid && top->dec_out_ready;
+ 
++        if (dec_fire) {
++            rx_types.push_back(top->msg_type);
++            rx_refs.push_back(top->order_ref);
++        }
++
+         top->clk = 1;
+         top->eval();
+ 
+-        if (a_fire) ++feed_a.pos;
+-        if (b_fire) ++feed_b.pos;
+-        if (dec_fire) ++decoded_count;
++        if (a_fire) {
++            ++feed_a.b_idx;
++            if (feed_a.b_idx >= feed_a.pkts[feed_a.p_idx].wire_bytes.size()) {
++                feed_a.b_idx = 0;
++                ++feed_a.p_idx;
++            }
++        }
++        if (b_fire) {
++            ++feed_b.b_idx;
++            if (feed_b.b_idx >= feed_b.pkts[feed_b.p_idx].wire_bytes.size()) {
++                feed_b.b_idx = 0;
++                ++feed_b.p_idx;
++            }
++        }
+ 
+-        if (dup_injected && !feed_a.active() && !feed_b.active() && cyc > 300 && !top->dec_out_valid) {
++        if (phase2_injected && !feed_a.active() && !feed_b.active() && rx_types.size() == 5 && !top->dec_out_valid) {
+             break;
+         }
+     }
+ 
+-    std::cout << "[TB2 Duplicates] decoded_count=" << decoded_count
+-              << " mon_msg_cnt=" << top->mon_msg_cnt << "\n";
++    std::cout << "[TB2 Duplicates PASS] decoded_msgs=" << rx_types.size()
++              << " mon_msg_cnt=" << top->mon_msg_cnt
++              << " mon_gap_cnt=" << top->mon_gap_cnt << "\n";
+ 
+-    // Only the 4 unique messages from p1 and p2 should be decoded; p1_dup dropped
+-    assert(decoded_count == 4);
+-    assert(top->mon_msg_cnt == 4);
++    std::vector<uint8_t> exp_types = {'A', 'X', 'U', 'D', 'P'};
++    std::vector<uint64_t> exp_refs = {5001, 5001, 5001, 5002, 5003};
++    assert(rx_types == exp_types);
++    assert(rx_refs  == exp_refs);
++    assert(top->mon_msg_cnt == 5);
++    assert(top->mon_gap_cnt == 0);
+ 
+     top->final();
+     delete top;
+--- a/tb/tb_3_dropped_packets.cpp
++++ b/tb/tb_3_dropped_packets.cpp
+@@ -1,24 +1,32 @@
+ #include "Vmain.h"
+ #include "verilated.h"
+-#include "mold_packet_builder.h"
++#include "synthetic_itch.h"
+ #include <cassert>
+ #include <iostream>
++#include <vector>
+ 
+ int main(int argc, char** argv) {
+     Verilated::commandArgs(argc, argv);
+-    std::string hex_file = (argc > 1) ? argv[1] : "itch_sample.hex";
+-    auto itch_msgs = load_itch_hex_lines(hex_file);
+-    assert(itch_msgs.size() >= 3);
+ 
+-    // Packet 1: seq = 1, 1 msg
+-    MoldPacket pkt1 = build_mold_packet(1, {itch_msgs[0]});
+-    // Packet 2 (seq = 2) is intentionally DROPPED
+-    // Packet 3: seq = 3, 1 msg -> gap expected (3 > expected 2)
+-    MoldPacket pkt3 = build_mold_packet(3, {itch_msgs[1]});
+-    // Packet 4: seq = 4, 1 msg -> in-order after resync (4 == expected 4)
+-    MoldPacket pkt4 = build_mold_packet(4, {itch_msgs[2]});
++    MoldPacket p1 = build_mold_packet(1, {
++        make_itch_add(14, 1, 2000, 8001, 'B', 100, "AAPL    ", 1900000)
++    });
+ 
+-    std::vector<MoldPacket> queue = {pkt1, pkt3, pkt4};
++    MoldPacket p3 = build_mold_packet(4, {
++        make_itch_exec(14, 2, 2010, 8001, 50, 991),
++        make_itch_delete(14, 3, 2020, 8001)
++    });
++
++    MoldPacket p4 = build_mold_packet(6, {
++        make_itch_add(14, 4, 2030, 8002, 'S', 250, "AAPL    ", 1905000)
++    });
++
++    MoldPacket p6 = build_mold_packet(8, {
++        make_itch_malformed('A', 20),
++        make_itch_malformed('Z', 22)
++    });
++
++    std::vector<MoldPacket> stream = {p1, p3, p4, p6};
+     size_t p_idx = 0;
+     size_t b_idx = 0;
+ 
+@@ -34,47 +42,56 @@
+     }
+     top->rst_n = 1;
+ 
+-    uint64_t decoded_msgs = 0;
+-    uint64_t gap_assert_cycles = 0;
++    uint64_t decoded_total = 0;
++    uint64_t len_err_seen = 0;
++    uint64_t unk_err_seen = 0;
+ 
+-    for (int cyc = 0; cyc < 1000; ++cyc) {
+-        bool has_pkt = (p_idx < queue.size());
+-        top->a_in_valid     = has_pkt ? 1 : 0;
+-        top->a_in_byte      = has_pkt ? queue[p_idx].wire_bytes[b_idx] : 0;
+-        top->a_in_pkt_start = (has_pkt && b_idx == 0) ? 1 : 0;
+-        top->a_in_seq       = has_pkt ? queue[p_idx].seq : 0;
+-        top->a_in_msg_cnt   = has_pkt ? queue[p_idx].msg_count : 0;
++    for (int cyc = 0; cyc < 3000; ++cyc) {
++        bool active = (p_idx < stream.size());
++        top->a_in_valid     = active ? 1 : 0;
++        top->a_in_byte      = active ? stream[p_idx].wire_bytes[b_idx] : 0;
++        top->a_in_pkt_start = (active && b_idx == 0) ? 1 : 0;
++        top->a_in_seq       = active ? stream[p_idx].seq : 0;
++        top->a_in_msg_cnt   = active ? stream[p_idx].msg_count : 0;
+         top->b_in_valid     = 0;
+         top->b_in_pkt_start = 0;
+ 
+         top->clk = 0;
+         top->eval();
++
+         bool a_fire   = top->a_in_valid && top->a_in_ready;
+         bool dec_fire = top->dec_out_valid && top->dec_out_ready;
+-        if (top->seq_gap_out) ++gap_assert_cycles;
++
++        if (dec_fire) {
++            ++decoded_total;
++            if (top->len_err) ++len_err_seen;
++            if (top->unk_type_err) ++unk_err_seen;
++        }
+ 
+         top->clk = 1;
+         top->eval();
+ 
+         if (a_fire) {
+             ++b_idx;
+-            if (b_idx >= queue[p_idx].wire_bytes.size()) {
++            if (b_idx >= stream[p_idx].wire_bytes.size()) {
+                 b_idx = 0;
+                 ++p_idx;
+             }
+         }
+-        if (dec_fire) ++decoded_msgs;
+ 
+-        if (!has_pkt && decoded_msgs == 3 && !top->dec_out_valid) break;
++        if (!active && decoded_total == 6 && !top->dec_out_valid) {
++            break;
++        }
+     }
+ 
+-    std::cout << "[TB3 Dropped Packets] decoded_msgs=" << decoded_msgs
+-              << " gap_assert_cycles=" << gap_assert_cycles
+-              << " mon_gap_cnt=" << top->mon_gap_cnt << "\n";
++    std::cout << "[TB3 Dropped/Errors PASS] decoded=" << decoded_total
++              << " mon_gap_cnt=" << top->mon_gap_cnt
++              << " mon_err_cnt=" << top->mon_err_cnt << "\n";
+ 
+-    assert(decoded_msgs == 3);
+-    assert(gap_assert_cycles > 0);
+-    assert(top->mon_gap_cnt >= 1);
++    assert(decoded_total == 6);
++    assert(top->mon_gap_cnt == 2);
++    assert(len_err_seen == 1);
++    assert(unk_err_seen == 1);
++    assert(top->mon_err_cnt == 2);
+ 
+     top->final();
+     delete top;
+--- a/tb/tb_4_dma_sink.cpp
++++ b/tb/tb_4_dma_sink.cpp
+@@ -1,69 +1,119 @@
+ #include "Vmain.h"
+ #include "verilated.h"
+-#include "mold_packet_builder.h"
++#include "synthetic_itch.h"
+ #include <cassert>
+ #include <iostream>
+ #include <vector>
+ 
+-struct DmaDecodedRecord {
+-    uint64_t cycle;
+-    uint8_t  msg_type;
+-    uint16_t stock_locate;
++struct alignas(64) HostDmaDescriptor {
++    uint64_t rx_cycle;
++    uint64_t timestamp;
++    uint64_t order_ref;
++    uint64_t new_order_ref;
+     uint32_t shares;
+     uint32_t price;
++    uint16_t stock_locate;
++    uint16_t tracking_num;
+     uint16_t msg_len;
++    uint8_t  msg_type;
++    uint8_t  side;
++    uint8_t  flags;
+ };
+ 
+-class CppDmaEngine {
++class DualChannelCppDma {
+ public:
+-    explicit CppDmaEngine(size_t capacity) : ring_(capacity) {}
++    explicit DualChannelCppDma(size_t desc_cap) : desc_ring_(desc_cap) {}
+ 
+-    bool can_accept(uint64_t cyc) const {
+-        // Simulate periodic DMA descriptor/bus throttling
+-        if ((cyc % 11) == 0) return false;
+-        return count_ < ring_.size();
++    bool dec_dma_ready(uint64_t cyc) const {
++        if ((cyc % 13) == 0 || (cyc % 13) == 1) return false;
++        return desc_count_ < desc_ring_.size();
+     }
+ 
+-    void push_from_dut(const Vmain* top, uint64_t cyc) {
+-        DmaDecodedRecord rec{
+-            cyc,
+-            top->msg_type,
+-            top->stock_locate,
+-            top->shares,
+-            top->price,
+-            top->msg_len_out
+-        };
+-        ring_[write_idx_] = rec;
+-        write_idx_ = (write_idx_ + 1) % ring_.size();
+-        ++count_;
++    bool frame_dma_ready(uint64_t cyc) const {
++        return ((cyc % 7) != 0);
+     }
+ 
+-    size_t count() const { return count_; }
+-    const DmaDecodedRecord& at(size_t i) const { return ring_[i]; }
++    void check_and_sample(const Vmain* top, uint64_t cyc) {
++        if (prev_dec_stall_) {
++            assert(top->dec_out_valid == 1);
++            assert(top->msg_type == prev_msg_type_);
++            assert(top->order_ref == prev_order_ref_);
++        }
++        prev_dec_stall_ = (top->dec_out_valid && !top->dec_out_ready);
++        prev_msg_type_  = top->msg_type;
++        prev_order_ref_ = top->order_ref;
++
++        if (top->dec_out_valid && top->dec_out_ready) {
++            HostDmaDescriptor d{};
++            d.rx_cycle      = cyc;
++            d.timestamp     = top->timestamp;
++            d.order_ref     = top->order_ref;
++            d.new_order_ref = top->new_order_ref;
++            d.shares        = top->shares;
++            d.price         = top->price;
++            d.stock_locate  = top->stock_locate;
++            d.tracking_num  = top->tracking_num;
++            d.msg_len       = top->msg_len_out;
++            d.msg_type      = top->msg_type;
++            d.side          = top->side;
++            d.flags         = (top->len_err ? 1 : 0) |
++                              (top->unk_type_err ? 2 : 0) |
++                              (top->seq_gap_out ? 4 : 0);
++            desc_ring_[desc_count_++] = d;
++        }
++
++        if (top->frame_out_valid && top->frame_out_ready) {
++            uint64_t data = top->frame_out_data;
++            uint8_t  keep = top->frame_out_keep;
++            for (int lane = 0; lane < 8; ++lane) {
++                if ((keep >> lane) & 0x1) {
++                    cur_frame_pkt_.push_back(static_cast<uint8_t>((data >> (lane * 8)) & 0xFF));
++                }
++            }
++            if (top->frame_out_last) {
++                framed_msgs_.push_back(std::move(cur_frame_pkt_));
++                cur_frame_pkt_.clear();
++            }
++        }
++    }
++
++    size_t desc_count() const { return desc_count_; }
++    const HostDmaDescriptor& desc(size_t i) const { return desc_ring_[i]; }
++    const std::vector<std::vector<uint8_t>>& framed_msgs() const { return framed_msgs_; }
+ 
+ private:
+-    std::vector<DmaDecodedRecord> ring_;
+-    size_t write_idx_ = 0;
+-    size_t count_ = 0;
++    std::vector<HostDmaDescriptor> desc_ring_;
++    size_t desc_count_ = 0;
++
++    bool prev_dec_stall_ = false;
++    uint8_t prev_msg_type_ = 0;
++    uint64_t prev_order_ref_ = 0;
++
++    std::vector<uint8_t> cur_frame_pkt_;
++    std::vector<std::vector<uint8_t>> framed_msgs_;
+ };
+ 
+ int main(int argc, char** argv) {
+     Verilated::commandArgs(argc, argv);
+-    std::string hex_file = (argc > 1) ? argv[1] : "itch_sample.hex";
+-    auto itch_msgs = load_itch_hex_lines(hex_file);
+-    assert(!itch_msgs.empty());
+ 
++    std::vector<std::vector<uint8_t>> all_raw_msgs;
+     std::vector<MoldPacket> pkts;
+     uint64_t seq = 1;
+-    size_t total_msgs = 0;
+-    for (size_t i = 0; i < itch_msgs.size() && i < 20; ++i) {
+-        pkts.push_back(build_mold_packet(seq, {itch_msgs[i]}));
++
++    for (int i = 0; i < 5; ++i) {
++        uint64_t ref = 20000ULL + i * 10;
++        auto m_add = make_itch_add(14, i * 3 + 1, 40000000000ULL + i * 100, ref, 'B', 300 + i, "AAPL    ", 1950000 + i * 100);
++        auto m_rpl = make_itch_replace(14, i * 3 + 2, 40000000050ULL + i * 100, ref, ref + 1, 250 + i, 1951000 + i * 100);
++        auto m_trd = make_itch_trade(14, i * 3 + 3, 40000000090ULL + i * 100, ref + 1, 'S', 100, "AAPL    ", 1951000 + i * 100, 5000 + i);
++
++        all_raw_msgs.push_back(m_add);
++        all_raw_msgs.push_back(m_rpl);
++        all_raw_msgs.push_back(m_trd);
++
++        pkts.push_back(build_mold_packet(seq, {m_add, m_rpl}));
++        seq += 2;
++        pkts.push_back(build_mold_packet(seq, {m_trd}));
+         seq += 1;
+-        ++total_msgs;
+     }
+ 
+     auto* top = new Vmain;
+-    CppDmaEngine dma(1024);
++    DualChannelCppDma dma(256);
+ 
+     top->rst_n = 0;
+     top->clk = 0;
+@@ -78,28 +128,25 @@
+ 
+     size_t p_idx = 0;
+     size_t b_idx = 0;
+-    uint64_t cyc = 0;
+ 
+-    for (; cyc < 4000; ++cyc) {
+-        bool has_pkt = (p_idx < pkts.size());
+-        top->a_in_valid     = has_pkt ? 1 : 0;
+-        top->a_in_byte      = has_pkt ? pkts[p_idx].wire_bytes[b_idx] : 0;
+-        top->a_in_pkt_start = (has_pkt && b_idx == 0) ? 1 : 0;
+-        top->a_in_seq       = has_pkt ? pkts[p_idx].seq : 0;
+-        top->a_in_msg_cnt   = has_pkt ? pkts[p_idx].msg_count : 0;
++    for (uint64_t cyc = 0; cyc < 6000; ++cyc) {
++        bool active = (p_idx < pkts.size());
++        top->a_in_valid     = active ? 1 : 0;
++        top->a_in_byte      = active ? pkts[p_idx].wire_bytes[b_idx] : 0;
++        top->a_in_pkt_start = (active && b_idx == 0) ? 1 : 0;
++        top->a_in_seq       = active ? pkts[p_idx].seq : 0;
++        top->a_in_msg_cnt   = active ? pkts[p_idx].msg_count : 0;
+         top->b_in_valid     = 0;
+         top->b_in_pkt_start = 0;
+ 
+-        top->dec_out_ready   = dma.can_accept(cyc) ? 1 : 0;
+-        top->frame_out_ready = 1;
++        top->dec_out_ready   = dma.dec_dma_ready(cyc) ? 1 : 0;
++        top->frame_out_ready = dma.frame_dma_ready(cyc) ? 1 : 0;
+ 
+         top->clk = 0;
+         top->eval();
+ 
+-        bool a_fire   = top->a_in_valid && top->a_in_ready;
+-        bool dec_fire = top->dec_out_valid && top->dec_out_ready;
+-        if (dec_fire) {
+-            dma.push_from_dut(top, cyc);
+-        }
++        bool a_fire = top->a_in_valid && top->a_in_ready;
++        dma.check_and_sample(top, cyc);
+ 
+         top->clk = 1;
+         top->eval();
+@@ -112,21 +159,25 @@
+             }
+         }
+ 
+-        if (!has_pkt && dma.count() == total_msgs && !top->dec_out_valid) {
++        if (!active && dma.desc_count() == all_raw_msgs.size() &&
++            dma.framed_msgs().size() == all_raw_msgs.size() &&
++            !top->dec_out_valid && !top->frame_out_valid) {
+             break;
+         }
+     }
+ 
+-    std::cout << "[TB4 C++ DMA] dma_records=" << dma.count()
+-              << " expected_msgs=" << total_msgs
++    std::cout << "[TB4 Dual-DMA PASS] descriptors=" << dma.desc_count()
++              << " framed_msgs=" << dma.framed_msgs().size()
+               << " last_lat=" << top->mon_last_lat_cycles
+               << " max_lat=" << top->mon_max_lat_cycles << "\n";
+ 
+-    for (size_t i = 0; i < dma.count(); ++i) {
+-        assert(dma.at(i).msg_type == itch_msgs[i][0]);
+-        assert(dma.at(i).msg_len == itch_msgs[i].size());
++    assert(dma.desc_count() == all_raw_msgs.size());
++    assert(dma.framed_msgs().size() == all_raw_msgs.size());
++
++    for (size_t i = 0; i < all_raw_msgs.size(); ++i) {
++        assert(dma.framed_msgs()[i] == all_raw_msgs[i]);
++        assert(dma.desc(i).msg_type == all_raw_msgs[i][0]);
++        assert(dma.desc(i).msg_len == all_raw_msgs[i].size());
++        assert(dma.desc(i).flags == 0);
+     }
+-    assert(dma.count() == total_msgs);
+ 
+     top->final();
+     delete top;
